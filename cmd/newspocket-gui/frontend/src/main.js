@@ -39,6 +39,8 @@ const DOM = {
     fCategory: document.getElementById('category'),
     fUrl: document.getElementById('url'),
     fEnabled: document.getElementById('enabled'),
+    fAiExempt: document.getElementById('ai_exempt'),
+    fCollapsed: document.getElementById('collapsed'),
     fType: document.getElementById('type'),
     fjItemsPath: document.getElementById('items_path'),
     fjTitle: document.getElementById('title_field'),
@@ -187,6 +189,8 @@ function selectSource(index) {
     DOM.fCategory.value = src.category || '';
     DOM.fUrl.value = src.url || '';
     DOM.fEnabled.checked = src.enabled !== false;
+    DOM.fAiExempt.checked = src.ai_exempt === true;
+    DOM.fCollapsed.checked = src.collapsed === true;
     DOM.fType.value = src.type || 'rss';
 
     // 填充 Headers
@@ -213,14 +217,35 @@ function selectSource(index) {
 }
 
 function addHeaderRow(k, v) {
+    // 用 DOM API 赋值，避免 key/value 中的引号或 HTML 破版/注入 WebView
     const row = document.createElement('div');
     row.className = 'form-group row header-item-row';
-    row.innerHTML = `
-        <input type="text" class="header-key" placeholder="Key (例如: User-Agent)" value="${k}" style="flex:1;">
-        <input type="text" class="header-val" placeholder="Value" value="${v}" style="flex:2;">
-        <button type="button" class="btn btn-outline btn-del-header" style="color:var(--accent-error); border-color:var(--accent-error)">✕</button>
-    `;
-    row.querySelector('.btn-del-header').onclick = () => { row.remove(); syncFormToState(); };
+
+    const keyInput = document.createElement('input');
+    keyInput.type = 'text';
+    keyInput.className = 'header-key';
+    keyInput.placeholder = 'Key (例如: User-Agent)';
+    keyInput.style.flex = '1';
+    keyInput.value = k || '';
+
+    const valInput = document.createElement('input');
+    valInput.type = 'text';
+    valInput.className = 'header-val';
+    valInput.placeholder = 'Value';
+    valInput.style.flex = '2';
+    valInput.value = v || '';
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn btn-outline btn-del-header';
+    delBtn.style.color = 'var(--accent-error)';
+    delBtn.style.borderColor = 'var(--accent-error)';
+    delBtn.textContent = '✕';
+    delBtn.onclick = () => { row.remove(); syncFormToState(); };
+
+    row.appendChild(keyInput);
+    row.appendChild(valInput);
+    row.appendChild(delBtn);
     DOM.headersContainer.appendChild(row);
 }
 
@@ -232,6 +257,8 @@ function syncFormToState() {
     src.category = DOM.fCategory.value;
     src.url = DOM.fUrl.value;
     src.enabled = DOM.fEnabled.checked;
+    if (DOM.fAiExempt.checked) src.ai_exempt = true; else delete src.ai_exempt;
+    src.collapsed = DOM.fCollapsed.checked;
 
     // Headers
     const hKeys = DOM.headersContainer.querySelectorAll('.header-key');
@@ -318,6 +345,10 @@ async function saveConfig() {
 }
 
 async function importOPML() {
+    syncFormToState();
+    if (!confirm('导入 OPML 会把新源合并写入磁盘上的配置文件，并重新加载配置；当前未保存的编辑将丢失。建议先点「保存配置」。仍要继续导入吗？')) {
+        return;
+    }
     try {
         const addedCount = await window.go.main.App.SelectAndImportOPML();
         if (addedCount > 0) {
@@ -332,8 +363,9 @@ async function importOPML() {
 }
 
 async function exportOPML() {
+    syncFormToState();
     try {
-        const opmlStr = await window.go.main.App.ExportOPML();
+        const opmlStr = await window.go.main.App.ExportOPML(JSON.stringify(currentConfig));
         if (!opmlStr) return;
 
         const blob = new Blob([opmlStr], { type: 'application/xml;charset=utf-8;' });
@@ -355,7 +387,7 @@ async function openEmailPreview() {
     DOM.previewFrame.style.opacity = '0.3';
 
     try {
-        const html = await window.go.main.App.PreviewEmail();
+        const html = await window.go.main.App.PreviewEmail(JSON.stringify(currentConfig));
         DOM.previewFrame.srcdoc = html;
         DOM.previewFrame.style.opacity = '1';
     } catch (e) {

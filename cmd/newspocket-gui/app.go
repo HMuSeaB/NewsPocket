@@ -136,10 +136,10 @@ func (a *App) SaveConfig(jsonStr string) error {
 
 // OPML 格式解析结构体
 type opmlDoc struct {
-	XMLName xml.Name    `xml:"opml"`
-	Version string      `xml:"version,attr"`
-	Head    opmlHead    `xml:"head"`
-	Body    opmlBody    `xml:"body"`
+	XMLName xml.Name `xml:"opml"`
+	Version string   `xml:"version,attr"`
+	Head    opmlHead `xml:"head"`
+	Body    opmlBody `xml:"body"`
 }
 
 type opmlHead struct {
@@ -283,16 +283,29 @@ func (a *App) ImportOPML(xmlContent string) (int, error) {
 	return addedCount, nil
 }
 
-// ExportOPML 将当前启用的 RSS 源导出为标准 OPML 2.0 XML
-func (a *App) ExportOPML() (string, error) {
-	cfgStr, err := a.GetConfig()
+// loadConfigForUse 解析前端传入的当前配置 JSON（含未保存编辑）；
+// 传入为空时回退读取磁盘配置文件，兼容旧调用方。
+func (a *App) loadConfigForUse(configJSON string) (*config.Config, error) {
+	if strings.TrimSpace(configJSON) == "" {
+		cfgStr, err := a.GetConfig()
+		if err != nil {
+			return nil, err
+		}
+		configJSON = cfgStr
+	}
+	var cfg config.Config
+	if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
+		return nil, fmt.Errorf("解析配置失败: %w", err)
+	}
+	return &cfg, nil
+}
+
+// ExportOPML 将 RSS 源导出为标准 OPML 2.0 XML。
+// configJSON 为前端当前配置（含未保存编辑），为空时读磁盘文件。
+func (a *App) ExportOPML(configJSON string) (string, error) {
+	cfg, err := a.loadConfigForUse(configJSON)
 	if err != nil {
 		return "", err
-	}
-
-	var cfg config.Config
-	if err := json.Unmarshal([]byte(cfgStr), &cfg); err != nil {
-		return "", fmt.Errorf("解析配置失败: %w", err)
 	}
 
 	doc := opmlDoc{
@@ -336,21 +349,17 @@ func (a *App) ExportOPML() (string, error) {
 	return xml.Header + string(xmlBytes), nil
 }
 
-// PreviewEmail 在内存中抓取并渲染完整 HTML 邮件内容以供前端 iframe 实时预览
-func (a *App) PreviewEmail() (string, error) {
+// PreviewEmail 在内存中抓取并渲染完整 HTML 邮件内容以供前端 iframe 实时预览。
+// configJSON 为前端当前配置（含未保存编辑），为空时读磁盘文件。
+func (a *App) PreviewEmail(configJSON string) (string, error) {
 	slog.Info("开始生成邮件实时预览")
 
-	cfgStr, err := a.GetConfig()
+	cfg, err := a.loadConfigForUse(configJSON)
 	if err != nil {
-		return "", fmt.Errorf("读取配置失败: %w", err)
+		return "", err
 	}
 
-	var cfg config.Config
-	if err := json.Unmarshal([]byte(cfgStr), &cfg); err != nil {
-		return "", fmt.Errorf("解析配置失败: %w", err)
-	}
-
-	result, err := digest.Build(&cfg, ai.NewClientFromSettings(cfg.Settings.AI), digest.Options{
+	result, err := digest.Build(cfg, ai.NewClientFromSettings(cfg.Settings.AI), digest.Options{
 		FetchTimeout: 15 * time.Second,
 		TitleSuffix:  " (实时预览)",
 	})

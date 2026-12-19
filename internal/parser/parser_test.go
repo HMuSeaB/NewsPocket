@@ -100,3 +100,33 @@ func TestParseAllAIExemptKeepsSummaryAndFlag(t *testing.T) {
 		}
 	}
 }
+
+// 未预定义分类（如预设里的全球极客/AI 领军机构）应按首次出现顺序排在预定义分类之后，
+// 而不是 map 遍历的随机顺序；多次运行结果必须一致。
+func TestGroupByCategoryUndefinedOrderByFirstSeen(t *testing.T) {
+	t.Parallel()
+
+	mk := func(cat string) NewsItem {
+		return NewsItem{Title: cat + " 条目", Category: cat, Source: cat + "源"}
+	}
+	items := []NewsItem{
+		mk("社交热搜"), mk("全球极客"), mk("科技生活"),
+		mk("AI 领军机构"), mk("社交热搜"), mk(""),
+	}
+	want := []string{"科技生活", "其他", "社交热搜", "全球极客", "AI 领军机构"}
+
+	for run := 0; run < 20; run++ {
+		sections := GroupByCategory(items, nil)
+		if len(sections) != len(want) {
+			t.Fatalf("run %d: expected %d sections, got %d", run, len(want), len(sections))
+		}
+		for i, name := range want {
+			if sections[i].Name != name {
+				t.Fatalf("run %d: section %d = %q, want %q", run, i, sections[i].Name, name)
+			}
+			if sections[i].Index != i+1 {
+				t.Fatalf("run %d: section %q index = %d, want %d", run, name, sections[i].Index, i+1)
+			}
+		}
+	}
+}

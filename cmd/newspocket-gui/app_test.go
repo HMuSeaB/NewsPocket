@@ -48,7 +48,7 @@ func TestImportAndExportOPML(t *testing.T) {
 	}
 
 	// 验证导出 OPML
-	exportedOPML, err := app.ExportOPML()
+	exportedOPML, err := app.ExportOPML("")
 	if err != nil {
 		t.Fatalf("ExportOPML failed: %v", err)
 	}
