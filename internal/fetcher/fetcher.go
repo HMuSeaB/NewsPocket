@@ -258,6 +258,15 @@ func doRequestWithRetry(ctx context.Context, client *http.Client, source config.
 		}
 		cancel()
 
+		// POST 请求体可能有副作用：除 429（服务端明确限流、未处理）外
+		// 不重放——网络错误/5xx 时远端可能已处理，重试会重复触发。
+		if method == http.MethodPost && (err != nil || resp.StatusCode != http.StatusTooManyRequests) {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			break
+		}
+
 		if i == maxRetries-1 {
 			if resp != nil {
 				resp.Body.Close()
@@ -314,19 +323,31 @@ func doRequestWithRetry(ctx context.Context, client *http.Client, source config.
 	return nil, fmt.Errorf("经过 %d 次重试后仍然失败 (可能由于 5xx 或 429 状态码)", maxRetries)
 }
 
-// parseRetryAfter 解析 Retry-After 响应头的秒数表示，非法或缺失返回 0
+// parseRetryAfter 解析 Retry-After 响应头：支持秒数与 HTTP-date
+// 两种合法格式，封顶 30s，非法/已过期/缺失返回 0。
 func parseRetryAfter(value string) time.Duration {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return 0
 	}
-	sec, err := strconv.Atoi(value)
-	if err != nil || sec <= 0 {
-		return 0
+	if sec, err := strconv.Atoi(value); err == nil {
+		if sec <= 0 {
+			return 0
+		}
+		if d := time.Duration(sec) * time.Second; d < 30*time.Second {
+			return d
+		}
+		return 30 * time.Second
 	}
-	d := time.Duration(sec) * time.Second
-	if d > 30*time.Second {
-		d = 30 * time.Second
+	if t, err := http.ParseTime(value); err == nil {
+		d := time.Until(t)
+		if d <= 0 {
+			return 0
+		}
+		if d > 30*time.Second {
+			return 30 * time.Second
+		}
+		return d
 	}
-	return d
+	return 0
 }

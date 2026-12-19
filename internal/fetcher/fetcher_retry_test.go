@@ -114,6 +114,7 @@ func TestDoRequestWithRetryRetriesRateLimit(t *testing.T) {
 	}
 }
 
+// POST 仅在 429 时重试，且重试须完整重放请求体。
 func TestDoRequestWithRetryReplaysPostBody(t *testing.T) {
 	withNoRetryDelay(t)
 
@@ -131,7 +132,7 @@ func TestDoRequestWithRetryReplaysPostBody(t *testing.T) {
 		bodies = append(bodies, string(body))
 
 		if len(bodies) == 1 {
-			http.Error(w, "temporary", http.StatusInternalServerError)
+			http.Error(w, "slow down", http.StatusTooManyRequests)
 			return
 		}
 		_, _ = w.Write([]byte("ok"))
@@ -160,5 +161,60 @@ func TestDoRequestWithRetryReplaysPostBody(t *testing.T) {
 		if got != wantBody {
 			t.Fatalf("request %d body = %q, want %q", i+1, got, wantBody)
 		}
+	}
+}
+
+// POST 请求体可能有副作用：5xx 不重放，只有 429（明确未处理）才重试。
+func TestDoRequestWithRetryPostOnlyRetries429(t *testing.T) {
+	withNoRetryDelay(t)
+	src := func(url string) config.Source {
+		return config.Source{Name: "post", URL: url, Body: json.RawMessage(`{"q":1}`)}
+	}
+
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	if _, err := doRequestWithRetry(context.Background(), server.Client(), src(server.URL), http.MethodPost, 5*time.Second); err == nil {
+		t.Fatal("POST 500 应返回 error")
+	}
+	if requests != 1 {
+		t.Fatalf("POST 5xx 不应重放，实际 %d 次请求", requests)
+	}
+
+	requests = 0
+	server429 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if requests == 1 {
+			http.Error(w, "slow down", http.StatusTooManyRequests)
+			return
+		}
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer server429.Close()
+	resp, err := doRequestWithRetry(context.Background(), server429.Client(), src(server429.URL), http.MethodPost, 5*time.Second)
+	if err != nil {
+		t.Fatalf("POST 429 重试应成功: %v", err)
+	}
+	resp.Body.Close()
+	if requests != 2 {
+		t.Fatalf("POST 429 应重试一次，实际 %d 次请求", requests)
+	}
+}
+
+// Retry-After 支持 HTTP-date 格式。
+func TestParseRetryAfterHTTPDate(t *testing.T) {
+	future := time.Now().Add(5 * time.Second).UTC().Format(http.TimeFormat)
+	if d := parseRetryAfter(future); d <= 3*time.Second || d > 5*time.Second {
+		t.Fatalf("HTTP-date 解析错误: %v", d)
+	}
+	past := time.Now().Add(-time.Minute).UTC().Format(http.TimeFormat)
+	if d := parseRetryAfter(past); d != 0 {
+		t.Fatalf("已过期 HTTP-date 应返回 0，实际 %v", d)
+	}
+	if d := parseRetryAfter("120"); d != 30*time.Second {
+		t.Fatalf("秒数应封顶 30s，实际 %v", d)
 	}
 }

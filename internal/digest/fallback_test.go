@@ -38,11 +38,17 @@ func TestBuildFallbackDoesNotRefreshHistory(t *testing.T) {
 	}
 	opts := Options{FetchTimeout: 5 * time.Second, HistoryStore: histStore}
 
-	if _, err := Build(context.Background(), cfg, nil, opts); err != nil {
+	first, err := Build(context.Background(), cfg, nil, opts)
+	if err != nil {
 		t.Fatalf("first Build: %v", err)
 	}
+	if len(first.HistoryItems) == 0 {
+		t.Fatal("first build should return HistoryItems for caller to record after delivery")
+	}
+	// 模拟调用方外发成功后记录
+	histStore.RecordItems(first.HistoryItems)
 	if len(histStore.Records) == 0 {
-		t.Fatal("first build should record history")
+		t.Fatal("recording HistoryItems should populate history")
 	}
 
 	// 把记录时间拨回 6 天前（仍在 7 天保留期内）
@@ -57,6 +63,9 @@ func TestBuildFallbackDoesNotRefreshHistory(t *testing.T) {
 	}
 	if res.TotalCount != 1 {
 		t.Fatalf("fallback should keep the item, TotalCount=%d", res.TotalCount)
+	}
+	if len(res.HistoryItems) != 0 {
+		t.Fatalf("fallback must not return HistoryItems (would refresh timestamps), got %d", len(res.HistoryItems))
 	}
 	for k, ts := range histStore.Records {
 		if ts != old {
