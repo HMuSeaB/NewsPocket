@@ -161,15 +161,28 @@ func waitRetry(ctx context.Context, delay time.Duration) bool {
 	}
 }
 
-// parseRetryAfterSeconds 解析 Retry-After 秒数，封顶 10s，非法返回 0。
+// parseRetryAfterSeconds 解析 Retry-After：支持秒数与 HTTP-date
+// 两种合法格式，封顶 10s，非法/已过期返回 0。
 func parseRetryAfterSeconds(value string) time.Duration {
-	sec, err := strconv.Atoi(strings.TrimSpace(value))
-	if err != nil || sec <= 0 {
-		return 0
+	value = strings.TrimSpace(value)
+	if sec, err := strconv.Atoi(value); err == nil {
+		if sec <= 0 {
+			return 0
+		}
+		if d := time.Duration(sec) * time.Second; d < 10*time.Second {
+			return d
+		}
+		return 10 * time.Second
 	}
-	d := time.Duration(sec) * time.Second
-	if d > 10*time.Second {
-		d = 10 * time.Second
+	if t, err := http.ParseTime(value); err == nil {
+		d := time.Until(t)
+		if d <= 0 {
+			return 0
+		}
+		if d > 10*time.Second {
+			return 10 * time.Second
+		}
+		return d
 	}
-	return d
+	return 0
 }

@@ -131,3 +131,18 @@ func TestTruncateForErrorUTF8(t *testing.T) {
 		t.Fatalf("truncated string too long: %d", len(got))
 	}
 }
+
+// Retry-After 支持 HTTP-date 格式。
+func TestParseRetryAfterSecondsHTTPDate(t *testing.T) {
+	future := time.Now().Add(5 * time.Second).UTC().Format(http.TimeFormat)
+	if d := parseRetryAfterSeconds(future); d <= 3*time.Second || d > 5*time.Second {
+		t.Fatalf("HTTP-date 解析错误: %v", d)
+	}
+	past := time.Now().Add(-time.Minute).UTC().Format(http.TimeFormat)
+	if d := parseRetryAfterSeconds(past); d != 0 {
+		t.Fatalf("已过期 HTTP-date 应返回 0，实际 %v", d)
+	}
+	if d := parseRetryAfterSeconds("120"); d != 10*time.Second {
+		t.Fatalf("秒数应封顶 10s，实际 %v", d)
+	}
+}
