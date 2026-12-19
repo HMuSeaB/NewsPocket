@@ -60,6 +60,8 @@
    - `AI_TIMEOUT`: 请求超时秒数 (默认: `45`)
    - `AI_MAX_ITEMS`: 送入大模型的最大条目数 (默认: `25`)
 
+   **E. 单源 AI 豁免（可选，按来源设置）：** 在某个来源的配置中加 `"ai_exempt": true`，该源条目将不送入 Jev 评分/分类与 AI 要闻速读等任何外部 AI 服务，摘要也不做截断改写，仅按原标题、发布方原摘录、日期、来源名与原链接展示；不设置时行为不变。适合发布方明确要求不改写、不翻译、不生成摘要、不送外部服务的来源。
+
 3. 修改仓库按需配置 [config/sources.json](./config/sources.json) 或选用 [config/presets/](./config/presets/) 预设。
 4. 切换到仓库的 **Actions** 面板，允许运行 workflows。点击左侧的 "Daily News Digest"，然后点击 **Run workflow** 手动触发第一次执行。
 5. 之后每天北京时间早上 08:15（UTC 00:15）会自动将早报发送到你的目标渠道！

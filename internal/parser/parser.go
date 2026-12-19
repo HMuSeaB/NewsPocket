@@ -25,6 +25,7 @@ type NewsItem struct {
 	Link        string    `json:"link"`
 	Source      string    `json:"source"`
 	Category    string    `json:"category"`
+	AIExempt    bool      `json:"ai_exempt,omitempty"`    // 单源 AI 豁免标记，随条目传递
 	Score       float64   `json:"score,omitempty"`        // Jev 价值评分 (0~5)
 	JevCategory string    `json:"jev_category,omitempty"` // Jev 智能分类
 }
@@ -218,17 +219,21 @@ func (p *Parser) parseEntry(entry fetcher.Entry, source config.Source) *NewsItem
 		return nil
 	}
 
-	summary := p.TruncateSummary(p.CleanHTML(entry.Summary))
+	summary := p.CleanHTML(entry.Summary)
+	if !source.AIExempt {
+		summary = p.TruncateSummary(summary)
+	}
 	cleanLink := CleanURL(entry.Link)
 
 	return &NewsItem{
-		Title:       title,
-		Time:        formatTime(entry.Published),
-		TimeObj:     entry.Published,
-		Summary:     summary,
-		Link:        cleanLink,
-		Source:      source.Name,
-		Category:    source.Category,
+		Title:    title,
+		Time:     formatTime(entry.Published),
+		TimeObj:  entry.Published,
+		Summary:  summary,
+		Link:     cleanLink,
+		Source:   source.Name,
+		Category: source.Category,
+		AIExempt: source.AIExempt,
 	}
 }
 

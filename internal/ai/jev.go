@@ -25,9 +25,9 @@ type JevClient struct {
 
 // JevQuestion 表示单个强类型认知问题 (Score, Choice, Noul)
 type JevQuestion struct {
-	Type         string      `json:"type"`
-	Instructions any         `json:"instructions"`
-	Criteria     any         `json:"criteria,omitempty"`
+	Type         string `json:"type"`
+	Instructions any    `json:"instructions"`
+	Criteria     any    `json:"criteria,omitempty"`
 }
 
 // JevSystemOneRequest 请求体
@@ -88,8 +88,20 @@ func (j *JevClient) BatchScoreAndCategorize(
 	items []parser.NewsItem,
 	userPreferences string,
 ) ([]parser.NewsItem, error) {
+	// 单源 AI 豁免（纵深防御）：豁免条目不进入 Jev 请求，原样保留在结果中
+	var exemptItems []parser.NewsItem
+	eligible := make([]parser.NewsItem, 0, len(items))
+	for _, item := range items {
+		if item.AIExempt {
+			exemptItems = append(exemptItems, item)
+		} else {
+			eligible = append(eligible, item)
+		}
+	}
+	items = eligible
+
 	if !j.IsEnabled() || len(items) == 0 {
-		return items, nil
+		return append(items, exemptItems...), nil
 	}
 
 	slog.Info("开始调用 Jev System One 进行批量智能打分与专栏聚类 (Speculative Fan-out)",
@@ -141,11 +153,11 @@ func (j *JevClient) BatchScoreAndCategorize(
 		// 专栏分类原语
 		catKey := fmt.Sprintf("cat_%d", i)
 		questions[catKey] = JevQuestion{
-			Type: "choice",
+			Type:         "choice",
 			Instructions: fmt.Sprintf("为第 %d 条新闻【%s】选择最契合的技术板块分类。", i, item.Title),
 			Criteria: map[string]string{
 				"🛠️ 开发者工具 / 开源项目": "关于实用开发工具、开源框架发布、CLI/IDE 插件等",
-				"🔬 AI 与前沿架构":       "关于大模型算法、系统架构演进、前沿技术论文与推理引擎",
+				"🔬 AI 与前沿架构":      "关于大模型算法、系统架构演进、前沿技术论文与推理引擎",
 				"💼 行业洞察 / 商业观察":   "科技巨头动态、投融资、行业政策与战略趋势",
 				"⚡ 突发快讯 / 安全运维":   "严重安全漏洞披露、宕机事件、突发基础设施告警",
 			},
@@ -161,13 +173,13 @@ func (j *JevClient) BatchScoreAndCategorize(
 
 	payloadBytes, err := json.Marshal(reqBody)
 	if err != nil {
-		return items, fmt.Errorf("序列化 Jev 请求失败: %w", err)
+		return append(items, exemptItems...), fmt.Errorf("序列化 Jev 请求失败: %w", err)
 	}
 
 	endpoint := j.baseURL + "/systemone"
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payloadBytes))
 	if err != nil {
-		return items, fmt.Errorf("创建 Jev HTTP 请求失败: %w", err)
+		return append(items, exemptItems...), fmt.Errorf("创建 Jev HTTP 请求失败: %w", err)
 	}
 
 	httpReq.Header.Set("Content-Type", "application/json")
@@ -176,25 +188,25 @@ func (j *JevClient) BatchScoreAndCategorize(
 	resp, err := j.client.Do(httpReq)
 	if err != nil {
 		slog.Warn("Jev 服务调用失败，自动降级为原始顺序", "err", err)
-		return items, nil
+		return append(items, exemptItems...), nil
 	}
 	defer resp.Body.Close()
 
 	respBytes, err := io.ReadAll(resp.Body)
 	if err != nil {
 		slog.Warn("读取 Jev 响应失败，自动降级", "err", err)
-		return items, nil
+		return append(items, exemptItems...), nil
 	}
 
 	if resp.StatusCode != http.StatusOK {
 		slog.Warn("Jev 接口返回异常状态码，自动降级", "status", resp.StatusCode, "body", string(respBytes))
-		return items, nil
+		return append(items, exemptItems...), nil
 	}
 
 	var jevResp JevSystemOneResponse
 	if err := json.Unmarshal(respBytes, &jevResp); err != nil {
 		slog.Warn("解析 Jev 响应失败，自动降级", "err", err)
-		return items, nil
+		return append(items, exemptItems...), nil
 	}
 
 	// 4. 解析各问题答案并回填至 NewsItem
@@ -225,5 +237,5 @@ func (j *JevClient) BatchScoreAndCategorize(
 	}
 
 	slog.Info("Jev 批量评分与分类完成", "total_scored", len(resultItems))
-	return resultItems, nil
+	return append(resultItems, exemptItems...), nil
 }

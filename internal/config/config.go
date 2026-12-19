@@ -16,16 +16,20 @@ type Config struct {
 
 // Source 单个新闻源配置
 type Source struct {
-	Name      string            `json:"name"`
-	URL       string            `json:"url"`
-	Category  string            `json:"category"`
-	Type      string            `json:"type"`    // "rss" | "json_api" | "script"
-	Enabled   *bool             `json:"enabled"` // 指针类型，区分 false 和未设置（默认 true）
-	Collapsed bool              `json:"collapsed"`
-	Comment   string            `json:"comment,omitempty"`
-	Method    string            `json:"method,omitempty"` // GET/POST, 仅 json_api
-	Headers   map[string]string `json:"headers,omitempty"`
-	Body      json.RawMessage   `json:"body,omitempty"` // POST body, 保留原始 JSON
+	Name      string `json:"name"`
+	URL       string `json:"url"`
+	Category  string `json:"category"`
+	Type      string `json:"type"`    // "rss" | "json_api" | "script"
+	Enabled   *bool  `json:"enabled"` // 指针类型，区分 false 和未设置（默认 true）
+	Collapsed bool   `json:"collapsed"`
+	// AIExempt 单源 AI 豁免：true 时该源条目不送入任何外部 AI 服务
+	// （Jev 评分/分类、AI 要闻速读），摘要也不做截断改写，
+	// 仅按原标题/原摘录/日期/来源名/链接展示。缺省 false，行为不变。
+	AIExempt bool              `json:"ai_exempt,omitempty"`
+	Comment  string            `json:"comment,omitempty"`
+	Method   string            `json:"method,omitempty"` // GET/POST, 仅 json_api
+	Headers  map[string]string `json:"headers,omitempty"`
+	Body     json.RawMessage   `json:"body,omitempty"` // POST body, 保留原始 JSON
 
 	// JSON API 专用
 	JSONConfig *JSONConfig `json:"json_config,omitempty"`
@@ -63,11 +67,11 @@ type AISettings struct {
 	Enabled *bool `json:"enabled,omitempty"` // 显式 false 可整体停用 AI 模块；缺省视为 true
 
 	APIKey         string `json:"api_key,omitempty"`
-	BaseURL        string `json:"base_url,omitempty"`    // 兼容 OpenAI 协议，如 https://api.deepseek.com/v1
-	Model          string `json:"model,omitempty"`       // 如 deepseek-chat、gpt-4o-mini
-	Prompt         string `json:"prompt,omitempty"`      // 自定义系统提示词
+	BaseURL        string `json:"base_url,omitempty"` // 兼容 OpenAI 协议，如 https://api.deepseek.com/v1
+	Model          string `json:"model,omitempty"`    // 如 deepseek-chat、gpt-4o-mini
+	Prompt         string `json:"prompt,omitempty"`   // 自定义系统提示词
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
-	MaxItems       int    `json:"max_items,omitempty"`   // 送入大模型提炼的最大条目数
+	MaxItems       int    `json:"max_items,omitempty"` // 送入大模型提炼的最大条目数
 }
 
 // IsEnabled 返回 AI 模块是否被显式停用。未设置时默认为 true。

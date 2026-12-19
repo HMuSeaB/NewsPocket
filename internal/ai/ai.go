@@ -21,12 +21,12 @@ import (
 
 // Config 大模型 API 相关配置
 type Config struct {
-	APIKey     string        `json:"api_key"`
-	BaseURL    string        `json:"base_url"`
-	Model      string        `json:"model"`
-	Prompt     string        `json:"prompt"`
-	Timeout    time.Duration `json:"timeout"`
-	MaxItems   int           `json:"max_items"` // 送入 AI 提炼的最大条目数
+	APIKey   string        `json:"api_key"`
+	BaseURL  string        `json:"base_url"`
+	Model    string        `json:"model"`
+	Prompt   string        `json:"prompt"`
+	Timeout  time.Duration `json:"timeout"`
+	MaxItems int           `json:"max_items"` // 送入 AI 提炼的最大条目数
 }
 
 // Client 大模型客户端
@@ -191,6 +191,15 @@ func (c *Client) GenerateDailyDigest(ctx context.Context, items []parser.NewsIte
 	if !c.IsEnabled() {
 		return "", nil
 	}
+
+	// 单源 AI 豁免：豁免源条目绝不进入大模型上下文
+	eligible := make([]parser.NewsItem, 0, len(items))
+	for _, item := range items {
+		if !item.AIExempt {
+			eligible = append(eligible, item)
+		}
+	}
+	items = eligible
 
 	if len(items) == 0 {
 		return "", nil
