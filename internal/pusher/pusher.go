@@ -296,12 +296,21 @@ func checkChannelResponse(channel ChannelType, body []byte) error {
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return fmt.Errorf("渠道 %s 返回无法解析的响应体: %s", channel, truncate(string(body), 256))
 	}
+	// 已知渠道必须带明确的成功状态标志：合法 JSON 但缺失状态字段
+	// （如网关返回 {}）不能误判为送达，否则条目会被写入 history 去重、
+	// 造成静默漏报。空响应体/204 已在上面按成功处理。
 	switch channel {
 	case ChannelTelegram:
-		if resp.OK != nil && !*resp.OK {
+		if resp.OK == nil {
+			return fmt.Errorf("Telegram 响应缺少 ok 状态字段，无法确认送达: %s", truncate(string(body), 256))
+		}
+		if !*resp.OK {
 			return fmt.Errorf("Telegram 推送失败: %s", firstNonEmpty(resp.Description, truncate(string(body), 256)))
 		}
 	case ChannelFeishu:
+		if resp.Code == nil && resp.StatusCode == nil && resp.ErrCode == nil {
+			return fmt.Errorf("飞书响应缺少状态字段，无法确认送达: %s", truncate(string(body), 256))
+		}
 		if resp.Code != nil && *resp.Code != 0 {
 			return fmt.Errorf("飞书推送失败 (code=%d): %s", *resp.Code, resp.Msg)
 		}
@@ -312,7 +321,10 @@ func checkChannelResponse(channel ChannelType, body []byte) error {
 			return fmt.Errorf("飞书推送失败 (errcode=%d): %s", *resp.ErrCode, resp.ErrMsg)
 		}
 	default: // 企业微信 / 钉钉
-		if resp.ErrCode != nil && *resp.ErrCode != 0 {
+		if resp.ErrCode == nil {
+			return fmt.Errorf("渠道 %s 响应缺少 errcode 状态字段，无法确认送达: %s", channel, truncate(string(body), 256))
+		}
+		if *resp.ErrCode != 0 {
 			return fmt.Errorf("渠道 %s 推送失败 (errcode=%d): %s", channel, *resp.ErrCode, resp.ErrMsg)
 		}
 	}

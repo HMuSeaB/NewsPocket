@@ -103,6 +103,10 @@ func TestPusherBusinessErrorOn200(t *testing.T) {
 		{"飞书 StatusCode 非零", ChannelFeishu, `{"StatusCode":19001,"StatusMessage":"param invalid"}`},
 		{"Telegram ok=false", ChannelTelegram, `{"ok":false,"description":"chat not found"}`},
 		{"已知渠道响应体无法解析", ChannelWeCom, `<html>gateway error</html>`},
+		{"企业微信缺 errcode", ChannelWeCom, `{}`},
+		{"钉钉缺 errcode", ChannelDingTalk, `{"errmsg":"ok"}`},
+		{"飞书缺状态字段", ChannelFeishu, `{}`},
+		{"Telegram 缺 ok", ChannelTelegram, `{"result":{}}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -116,6 +120,32 @@ func TestPusherBusinessErrorOn200(t *testing.T) {
 			err := p.postJSON(context.Background(), tc.channel, server.URL, map[string]string{"x": "y"})
 			if err == nil {
 				t.Fatalf("业务错误应返回 error，实际为 nil")
+			}
+		})
+	}
+
+	// 明确成功标志必须判成功。
+	successCases := []struct {
+		name    string
+		channel ChannelType
+		body    string
+	}{
+		{"企业微信 errcode=0", ChannelWeCom, `{"errcode":0,"errmsg":"ok"}`},
+		{"钉钉 errcode=0", ChannelDingTalk, `{"errcode":0,"errmsg":"ok"}`},
+		{"飞书 code=0", ChannelFeishu, `{"code":0,"msg":"success"}`},
+		{"飞书 StatusCode=0", ChannelFeishu, `{"StatusCode":0,"StatusMessage":"success"}`},
+		{"Telegram ok=true", ChannelTelegram, `{"ok":true,"result":{}}`},
+	}
+	for _, tc := range successCases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			p := New(nil)
+			if err := p.postJSON(context.Background(), tc.channel, server.URL, map[string]string{"x": "y"}); err != nil {
+				t.Fatalf("明确成功标志应成功: %v", err)
 			}
 		})
 	}
