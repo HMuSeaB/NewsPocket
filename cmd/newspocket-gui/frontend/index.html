@@ -96,6 +96,16 @@
                             <label for="enabled" style="margin-bottom:0;cursor:pointer;">启用此新闻源（每日定时抓取并推送）</label>
                         </div>
 
+                        <div class="form-group inline-checkbox">
+                            <input type="checkbox" id="ai_exempt">
+                            <label for="ai_exempt" style="margin-bottom:0;cursor:pointer;">AI 豁免（ai_exempt：条目不送入外部 AI 服务，保留原标题与原摘录）</label>
+                        </div>
+
+                        <div class="form-group inline-checkbox">
+                            <input type="checkbox" id="collapsed">
+                            <label for="collapsed" style="margin-bottom:0;cursor:pointer;">默认折叠（collapsed：晨报中该源分组默认收起）</label>
+                        </div>
+
                         <input type="hidden" id="type">
                         <input type="hidden" id="index-tracker">
 
