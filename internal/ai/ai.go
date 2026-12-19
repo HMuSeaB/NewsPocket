@@ -3,11 +3,9 @@
 package ai
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -205,10 +203,14 @@ func (c *Client) GenerateDailyDigest(ctx context.Context, items []parser.NewsIte
 		return "", nil
 	}
 
+	if err := validateBaseURL(c.cfg.BaseURL); err != nil {
+		return "", err
+	}
+
 	slog.Info("开始调用大模型生成今日要闻速览",
 		"model", c.cfg.Model,
 		"items_count", len(items),
-		"base_url", c.cfg.BaseURL,
+		"host", baseURLHost(c.cfg.BaseURL),
 	)
 
 	// 1. 组装送入大模型的新闻上下文
@@ -245,28 +247,15 @@ func (c *Client) GenerateDailyDigest(ctx context.Context, items []parser.NewsIte
 	}
 
 	endpoint := c.cfg.BaseURL + "/chat/completions"
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payloadBytes))
-	if err != nil {
-		return "", fmt.Errorf("创建 HTTP 请求失败: %w", err)
-	}
 
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
-
-	// 3. 发起请求
-	resp, err := c.client.Do(httpReq)
+	// 3. 发起请求（429/5xx/网络错误自动重试，响应体限量 1MB）
+	statusCode, respBody, err := postJSONWithRetry(ctx, c.client, endpoint, payloadBytes, c.cfg.APIKey)
 	if err != nil {
 		return "", fmt.Errorf("请求大模型接口失败: %w", err)
 	}
-	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", fmt.Errorf("读取大模型响应失败: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("大模型接口返回异常状态码 HTTP %d: %s", resp.StatusCode, string(respBody))
+	if statusCode != http.StatusOK {
+		return "", fmt.Errorf("大模型接口返回异常状态码 HTTP %d: %s", statusCode, truncateForError(respBody))
 	}
 
 	var chatResp chatCompletionResponse
@@ -275,7 +264,7 @@ func (c *Client) GenerateDailyDigest(ctx context.Context, items []parser.NewsIte
 	}
 
 	if chatResp.Error != nil {
-		return "", fmt.Errorf("大模型返回业务错误: %s", chatResp.Error.Message)
+		return "", fmt.Errorf("大模型返回业务错误: %s", truncateForError([]byte(chatResp.Error.Message)))
 	}
 
 	if len(chatResp.Choices) == 0 || chatResp.Choices[0].Message.Content == "" {
