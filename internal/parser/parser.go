@@ -284,12 +284,17 @@ func GroupByCategory(items []NewsItem, sources []config.Source) []CategorySectio
 		sourceMap[s.Category+"\x00"+s.Name] = s
 	}
 
-	// 按分类分组
+	// 按分类分组，并记录分类首次出现顺序，
+	// 未预定义分类据此排序，避免 map 遍历的随机顺序。
 	grouped := make(map[string][]NewsItem)
+	var firstSeenOrder []string
 	for _, item := range items {
 		cat := item.Category
 		if cat == "" {
 			cat = "其他"
+		}
+		if _, seen := grouped[cat]; !seen {
+			firstSeenOrder = append(firstSeenOrder, cat)
 		}
 		grouped[cat] = append(grouped[cat], item)
 	}
@@ -309,9 +314,10 @@ func GroupByCategory(items []NewsItem, sources []config.Source) []CategorySectio
 		delete(grouped, cat)
 	}
 
-	// 再处理其他未预定义的分类
-	for cat, catItems := range grouped {
-		if len(catItems) == 0 {
+	// 再处理其他未预定义的分类，按首次出现顺序
+	for _, cat := range firstSeenOrder {
+		catItems, ok := grouped[cat]
+		if !ok || len(catItems) == 0 {
 			continue
 		}
 		sections = append(sections, buildSection(idx, cat, catItems, sourceMap))
