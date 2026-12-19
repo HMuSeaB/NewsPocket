@@ -39,6 +39,22 @@ func (r *JevReranker) RerankAndFilter(
 		return items, nil
 	}
 
+	// 单源 AI 豁免：豁免条目不参与 Jev 打分/过滤/TopN 截断，
+	// 原样保留并附在精选结果之后（仍按分类正常展示）。
+	var exemptItems []parser.NewsItem
+	eligible := make([]parser.NewsItem, 0, len(items))
+	for _, item := range items {
+		if item.AIExempt {
+			exemptItems = append(exemptItems, item)
+		} else {
+			eligible = append(eligible, item)
+		}
+	}
+	items = eligible
+	if len(items) == 0 {
+		return exemptItems, nil
+	}
+
 	if userPreferences == "" {
 		userPreferences = "重点挑选高含金量的开发者工具、开源发布、系统底层架构、重大突破与真实可用实践，严格剔除公关软文与同质化新闻"
 	}
@@ -87,16 +103,21 @@ func (r *JevReranker) RerankAndFilter(
 		highQualityItems = highQualityItems[:topN]
 	}
 
+	topScore := 0.0
+	if len(highQualityItems) > 0 {
+		topScore = highQualityItems[0].Score
+	}
 	slog.Info("Jev 智能精选完成",
 		"original_count", len(items),
 		"filtered_count", len(highQualityItems),
-		"top_score", highQualityItems[0].Score,
+		"exempt_count", len(exemptItems),
+		"top_score", topScore,
 	)
 
 	// 4. 异步推送决策至 Jev Decision Console (若控制台运行中)
 	go r.reportToDecisionConsole(len(items), highQualityItems, userPreferences)
 
-	return highQualityItems, nil
+	return append(highQualityItems, exemptItems...), nil
 }
 
 // reportToDecisionConsole 向本地运行的 Jev Decision Console 推送本次精选决策
