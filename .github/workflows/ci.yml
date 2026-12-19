@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vet-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: true
+
+      # GUI 包 (cmd/newspocket-gui) 需 frontend/dist 构建产物才能编译，
+      # CI 不构建前端，故只 vet/test 核心引擎与 CLI。
+      - name: Vet
+        run: go vet ./internal/... ./cmd/newspocket
+
+      - name: Test
+        run: go test ./internal/... ./cmd/newspocket
