@@ -70,6 +70,15 @@ func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 }
 
+// appContext 返回 Wails 运行时 context（应用退出时取消，
+// 可贯通抓取/AI 全链路）；未启动时回退 Background。
+func (a *App) appContext() context.Context {
+	if a.ctx != nil {
+		return a.ctx
+	}
+	return context.Background()
+}
+
 // GetConfig returns the contents of the sources.json
 func (a *App) GetConfig() (string, error) {
 	slog.Info("读取配置文件", "path", a.configPath)
@@ -381,7 +390,7 @@ func (a *App) PreviewEmail() (string, error) {
 		return "", fmt.Errorf("解析配置失败: %w", err)
 	}
 
-	result, err := digest.Build(&cfg, ai.NewClientFromSettings(cfg.Settings.AI), digest.Options{
+	result, err := digest.Build(a.appContext(), &cfg, ai.NewClientFromSettings(cfg.Settings.AI), digest.Options{
 		FetchTimeout: 15 * time.Second,
 		TitleSuffix:  " (实时预览)",
 	})
@@ -418,7 +427,7 @@ func (a *App) TestSource(sourceJson string) (string, error) {
 	slog.Info("测试抓取源", "name", src.Name, "type", src.Type)
 
 	f := fetcher.New(15 * time.Second)
-	result, err := f.FetchSingle(src)
+	result, err := f.FetchSingle(a.appContext(), src)
 
 	if err != nil {
 		return "", fmt.Errorf("抓取失败: %w", err)

@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/HMuSeaB/NewsPocket/internal/ai"
@@ -30,6 +32,10 @@ func main() {
 	historyPath := flag.String("history", "", "跨日持久化去重文件路径（如 cache/history.json，留空则自动检测）")
 	retentionDays := flag.Int("retention", 7, "跨日历史去重保留天数（默认 7 天）")
 	flag.Parse()
+
+	// Ctrl+C / SIGTERM 取消全链路（抓取、Jev、AI、推送）
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	// 配置日志
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
@@ -69,7 +75,7 @@ func main() {
 		titleSuffix = " (测试)"
 	}
 
-	result, err := digest.Build(cfg, ai.NewClientFromSettings(cfg.Settings.AI), digest.Options{
+	result, err := digest.Build(ctx, cfg, ai.NewClientFromSettings(cfg.Settings.AI), digest.Options{
 		FetchTimeout: time.Duration(*timeout) * time.Second,
 		TitleSuffix:  titleSuffix,
 		HistoryStore: histStore,
@@ -136,7 +142,7 @@ func main() {
 		p := pusher.New(pusher.LoadFromEnv())
 		if p.HasActiveChannels() {
 			slog.Info("开始推送至 Webhook 即时通信渠道...")
-			pushResults := p.PushAll(context.Background(), pusher.Payload{
+			pushResults := p.PushAll(ctx, pusher.Payload{
 				Title:      subject,
 				Markdown:   result.Markdown,
 				TotalCount: result.TotalCount,

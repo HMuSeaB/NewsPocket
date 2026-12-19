@@ -1,6 +1,7 @@
 package fetcher
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -13,11 +14,11 @@ import (
 )
 
 // fetchRSS 抓取 RSS/Atom 源并转换为统一的 FetchResult
-func fetchRSS(ctx context.Context, source config.Source, client *http.Client) (*FetchResult, error) {
+func fetchRSS(ctx context.Context, source config.Source, client *http.Client, attemptTimeout time.Duration) (*FetchResult, error) {
 	logger := slog.With("source", source.Name)
 	logger.Info("开始抓取 RSS", "url", source.URL)
 
-	resp, err := doRequestWithRetry(ctx, client, source, http.MethodGet)
+	resp, err := doRequestWithRetry(ctx, client, source, http.MethodGet, attemptTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("请求失败: %w", err)
 	}
@@ -27,9 +28,15 @@ func fetchRSS(ctx context.Context, source config.Source, client *http.Client) (*
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, resp.Status)
 	}
 
+	// 限量读取响应体后解析，防止超大响应打爆内存
+	body, err := readLimitedBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("读取 RSS 响应失败: %w", err)
+	}
+
 	// 使用 gofeed 解析
 	fp := gofeed.NewParser()
-	feed, err := fp.Parse(resp.Body)
+	feed, err := fp.Parse(bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("RSS 解析失败: %w", err)
 	}

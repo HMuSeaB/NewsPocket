@@ -74,7 +74,10 @@ type Result struct {
 //
 // aiClient 传 nil 或未配置 APIKey 时跳过 AI 速览；AI 调用失败仅记录警告并
 // 降级为普通晨报，不会导致整体失败。
-func Build(cfg *config.Config, aiClient *ai.Client, opts Options) (*Result, error) {
+func Build(ctx context.Context, cfg *config.Config, aiClient *ai.Client, opts Options) (*Result, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	sources := cfg.EnabledSources()
 	if len(sources) == 0 {
 		return nil, ErrNoSources
@@ -85,7 +88,7 @@ func Build(cfg *config.Config, aiClient *ai.Client, opts Options) (*Result, erro
 	if opts.FetchTimeout <= 0 {
 		opts.FetchTimeout = 20 * time.Second
 	}
-	results := fetcher.New(opts.FetchTimeout).FetchAll(sources)
+	results := fetcher.New(opts.FetchTimeout).FetchAll(ctx, sources)
 
 	var failedSources []FailedSource
 	var sourceReports []SourceReport
@@ -121,13 +124,17 @@ func Build(cfg *config.Config, aiClient *ai.Client, opts Options) (*Result, erro
 	}
 
 	// 2.3 跨日持久化去重 (若配置了 HistoryStore)
+	// 全是旧闻时保底保留条目避免空晨报，但保底条目不再刷新历史时间戳，
+	// 否则保留期永不届满、条目永远解不了禁（见下方记录步骤）。
+	historyFallback := false
 	if opts.HistoryStore != nil {
 		freshItems, skipped := opts.HistoryStore.FilterUnseen(allItems)
 		slog.Info("跨日历史去重完成", "original", len(allItems), "skipped", skipped, "fresh", len(freshItems))
 		if len(freshItems) > 0 {
 			allItems = freshItems
 		} else {
-			slog.Warn("经跨日去重后无全新条目，保留精选条目避免空晨报")
+			historyFallback = true
+			slog.Warn("经跨日去重后无全新条目，保留精选条目避免空晨报（不刷新历史时间戳）")
 		}
 	}
 
@@ -136,7 +143,7 @@ func Build(cfg *config.Config, aiClient *ai.Client, opts Options) (*Result, erro
 	if jevClient.IsEnabled() {
 		reranker := ai.NewJevReranker(jevClient)
 		slog.Info("启用 Jev 认知重排序与降噪引擎", "raw_items", len(allItems))
-		if rankedItems, err := reranker.RerankAndFilter(context.Background(), allItems, 30, ""); err == nil && len(rankedItems) > 0 {
+		if rankedItems, err := reranker.RerankAndFilter(ctx, allItems, 30, ""); err == nil && len(rankedItems) > 0 {
 			allItems = rankedItems
 		}
 	}
@@ -146,7 +153,8 @@ func Build(cfg *config.Config, aiClient *ai.Client, opts Options) (*Result, erro
 
 	sourceSet := make(map[string]struct{})
 	for _, item := range allItems {
-		sourceSet[item.Source] = struct{}{}
+		// 分类+源名复合键，避免同名源被合并少计
+		sourceSet[item.Category+"\x00"+item.Source] = struct{}{}
 	}
 
 	slog.Info("统计信息",
@@ -160,7 +168,7 @@ func Build(cfg *config.Config, aiClient *ai.Client, opts Options) (*Result, erro
 	var aiDigest string
 	var aiSummaryHTML template.HTML
 	if aiClient != nil && aiClient.IsEnabled() {
-		digest, aiErr := aiClient.GenerateDailyDigest(context.Background(), allItems)
+		digest, aiErr := aiClient.GenerateDailyDigest(ctx, allItems)
 		if aiErr != nil {
 			slog.Warn("AI 速览生成失败，降级为普通晨报", "error", aiErr)
 		} else if digest != "" {
@@ -194,6 +202,11 @@ func Build(cfg *config.Config, aiClient *ai.Client, opts Options) (*Result, erro
 
 	// 注意：此处不记录 history。条目经 Result.HistoryItems 交回调用方，
 	// 至少一个外发渠道成功后再落盘（见 cmd/newspocket）。
+	// 全旧闻保底时 HistoryItems 为空，避免刷新时间戳导致条目永不解禁。
+	var historyItems []parser.NewsItem
+	if !historyFallback {
+		historyItems = allItems
+	}
 
 	return &Result{
 		HTML:          htmlContent,
@@ -203,7 +216,7 @@ func Build(cfg *config.Config, aiClient *ai.Client, opts Options) (*Result, erro
 		SourceCount:   len(sourceSet),
 		CategoryCount: len(sections),
 		AIDigest:      aiDigest,
-		HistoryItems:  allItems,
+		HistoryItems:  historyItems,
 		FailedSources: failedSources,
 		SourceReports: sourceReports,
 	}, nil

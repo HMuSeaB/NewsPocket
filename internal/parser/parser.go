@@ -49,6 +49,7 @@ type Parser struct {
 	maxSummaryLength int
 	hoursLookback    int
 	cutoffTime       time.Time
+	now              time.Time
 }
 
 // 正则模式
@@ -66,10 +67,12 @@ var (
 
 // New 创建解析器
 func New(maxSummaryLen, hoursLookback int) *Parser {
+	now := time.Now().UTC()
 	return &Parser{
 		maxSummaryLength: maxSummaryLen,
 		hoursLookback:    hoursLookback,
-		cutoffTime:       time.Now().UTC().Add(-time.Duration(hoursLookback) * time.Hour),
+		cutoffTime:       now.Add(-time.Duration(hoursLookback) * time.Hour),
+		now:              now,
 	}
 }
 
@@ -128,12 +131,56 @@ func (p *Parser) TruncateSummary(text string) string {
 	return strings.TrimSpace(string(truncatedRunes)) + "..."
 }
 
-// isRecent 检查时间是否在有效范围内
+// maxFutureSkew 允许的未来时间容差（源站时钟偏差/时区标注误差）。
+const maxFutureSkew = time.Hour
+
+// isRecent 检查时间是否在有效范围内：
+// 零值保留；早于回溯窗口丢弃；未来超过容差丢弃
+// （多为时区误标/脏数据，否则会长期霸占排序顶部）。
 func (p *Parser) isRecent(t time.Time) bool {
 	if t.IsZero() {
 		return true // 无时间信息的默认包含
 	}
+	if t.After(p.now.Add(maxFutureSkew)) {
+		return false
+	}
 	return t.After(p.cutoffTime)
+}
+
+// dedupSet 双键去重集合：规范化链接键 + 归一化标题第二键，任一命中即视为重复。
+type dedupSet struct {
+	links  map[string]bool
+	titles map[string]bool
+}
+
+func newDedupSet() *dedupSet {
+	return &dedupSet{links: make(map[string]bool), titles: make(map[string]bool)}
+}
+
+// add 尝试登记条目；已见过（链接键或标题键命中）返回 false。
+func (d *dedupSet) add(item NewsItem) bool {
+	linkKey := CanonicalURLKey(item.Link)
+	titleKey := NormalizedTitleKey(item.Title)
+	if linkKey != "" && d.links[linkKey] {
+		return false
+	}
+	if titleKey != "" && d.titles[titleKey] {
+		return false
+	}
+	// 无链接时标题键是唯一依据；标题过短无第二键时退回原始标题精确匹配
+	if linkKey == "" && titleKey == "" {
+		if d.titles["raw:"+item.Title] {
+			return false
+		}
+		d.titles["raw:"+item.Title] = true
+	}
+	if linkKey != "" {
+		d.links[linkKey] = true
+	}
+	if titleKey != "" {
+		d.titles[titleKey] = true
+	}
+	return true
 }
 
 // formatTime 格式化时间为北京时间字符串
@@ -144,24 +191,20 @@ func formatTime(t time.Time) string {
 // ParseAll 解析所有抓取结果，实现跨源全局去重，返回按时间排序的条目列表
 func (p *Parser) ParseAll(results []fetcher.FetchResult, maxPerSource int) []NewsItem {
 	var allItems []NewsItem
-	globalSeen := make(map[string]bool)
+	globalSeen := newDedupSet()
 
 	for _, result := range results {
 		items := p.parseFeedResult(result, maxPerSource)
 		for _, item := range items {
-			hash := item.Link
-			if hash == "" {
-				hash = item.Title
-			}
-			if !globalSeen[hash] {
-				globalSeen[hash] = true
+			if globalSeen.add(item) {
 				allItems = append(allItems, item)
 			}
 		}
 	}
 
-	// 全局按时间排序（最新在前）
-	sort.Slice(allItems, func(i, j int) bool {
+	// 全局按时间排序（最新在前）；稳定排序保证同时间/零值时间条目
+	// 保持原有相对顺序（如热榜排名），不被打乱
+	sort.SliceStable(allItems, func(i, j int) bool {
 		return allItems[i].TimeObj.After(allItems[j].TimeObj)
 	})
 
@@ -179,24 +222,17 @@ func (p *Parser) parseFeedResult(result fetcher.FetchResult, maxItems int) (item
 		}
 	}()
 
-	seen := make(map[string]bool)
+	seen := newDedupSet()
 
 	for _, entry := range result.Entries {
 		item := p.parseEntry(entry, result.Source)
-		if item != nil {
-			hash := item.Link
-			if hash == "" {
-				hash = item.Title
-			}
-			if !seen[hash] {
-				seen[hash] = true
-				items = append(items, *item)
-			}
+		if item != nil && seen.add(*item) {
+			items = append(items, *item)
 		}
 	}
 
-	// 按时间排序后截取
-	sort.Slice(items, func(i, j int) bool {
+	// 按时间排序后截取；稳定排序保留零值时间条目的原始（热榜）顺序
+	sort.SliceStable(items, func(i, j int) bool {
 		return items[i].TimeObj.After(items[j].TimeObj)
 	})
 
@@ -242,10 +278,10 @@ var categoryOrder = []string{"行业动态", "全球热点", "科技生活", "�
 
 // GroupByCategory 按分类分组，返回有序的 CategorySection 列表
 func GroupByCategory(items []NewsItem, sources []config.Source) []CategorySection {
-	// 构建源名到配置的映射
+	// 构建源配置映射：以「分类+源名」为键，避免同名源互相覆盖
 	sourceMap := make(map[string]config.Source)
 	for _, s := range sources {
-		sourceMap[s.Name] = s
+		sourceMap[s.Category+"\x00"+s.Name] = s
 	}
 
 	// 按分类分组
@@ -300,7 +336,7 @@ func buildSection(idx int, name string, items []NewsItem, sourceMap map[string]c
 
 	var groups []SourceGroup
 	for _, sourceName := range sourceOrder {
-		sc, ok := sourceMap[sourceName]
+		sc, ok := sourceMap[name+"\x00"+sourceName]
 		collapsed := false
 		if ok {
 			collapsed = sc.Collapsed
