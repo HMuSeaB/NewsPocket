@@ -25,8 +25,8 @@ type TemplateData struct {
 	SourceCount   int
 	CategoryCount int
 	Sections      []parser.CategorySection
-	SourceStats   []SourceStat   // 各来源抓取数量统计，用于纯 HTML/CSS 进度条绘制
-	AISummary     template.HTML  // AI 今日核心要闻 1 分钟速读（已渲染为安全 HTML）
+	SourceStats   []SourceStat  // 各来源抓取数量统计，用于纯 HTML/CSS 进度条绘制
+	AISummary     template.HTML // AI 今日核心要闻 1 分钟速读（已渲染为安全 HTML）
 }
 
 // SourceStat 来源抓取量统计结构
@@ -121,9 +121,12 @@ func (r *Renderer) Render(data TemplateData) (string, error) {
 			})
 		}
 
-		// 按抓取数量从高到低排序
-		sort.Slice(stats, func(i, j int) bool {
-			return stats[i].Count > stats[j].Count
+		// 按抓取数量从高到低排序；同数按名称排序，保证输出稳定不漂移
+		sort.SliceStable(stats, func(i, j int) bool {
+			if stats[i].Count != stats[j].Count {
+				return stats[i].Count > stats[j].Count
+			}
+			return stats[i].Name < stats[j].Name
 		})
 
 		data.SourceStats = stats
