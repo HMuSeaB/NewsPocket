@@ -151,7 +151,19 @@ func main() {
 		}
 
 		if !dispatchedAny {
-			slog.Warn("未配置任何有效的外发渠道 (EMAIL_USER / WECOM_WEBHOOK / FEISHU_WEBHOOK / DINGTALK_WEBHOOK / TELEGRAM_BOT_TOKEN)。若需调试请使用 --test 选项。")
+			// 生产模式无渠道配置或全部渠道外发失败：非零退出，
+			// 让 GitHub Actions / cron 能感知失败；且不记录 history，
+			// 下次运行仍会尝试推送这些条目，不静默丢报。
+			slog.Error("生产模式下没有任何渠道外发成功 (EMAIL_USER / WECOM_WEBHOOK / FEISHU_WEBHOOK / DINGTALK_WEBHOOK / TELEGRAM_BOT_TOKEN)。若需调试请使用 --test 选项。")
+			os.Exit(deliveryExitCode(*testMode, dispatchedAny))
+		}
+
+		// 至少一个渠道外发成功后才把本次条目记录到跨日去重库。
+		if histStore != nil && len(result.HistoryItems) > 0 {
+			histStore.RecordItems(result.HistoryItems)
+			if err := histStore.Save(); err != nil {
+				slog.Warn("保存历史去重记录失败", "error", err)
+			}
 		}
 	}
 
@@ -178,4 +190,13 @@ func printHealthSummary(reports []digest.SourceReport) {
 		fmt.Printf("%-22s | %-10s | %-8d | %-12s\n", name, durStr, rep.Items, status)
 	}
 	fmt.Println(strings.Repeat("=", 68) + "\n")
+}
+
+// deliveryExitCode 生产模式且无任何渠道外发成功时返回 1，其余返回 0。
+// 测试模式不外发，不算失败。
+func deliveryExitCode(testMode, dispatchedAny bool) int {
+	if !testMode && !dispatchedAny {
+		return 1
+	}
+	return 0
 }
