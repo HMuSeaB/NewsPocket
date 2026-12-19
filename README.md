@@ -4,7 +4,7 @@
 
 **本项目已从 Python 重写为 Go (v2.2)，带来极速的启动体验、原生的并发抓取和零依赖的单文件部署。**
 
-![Go](https://img.shields.io/badge/Go-1.22+-00ADD8?style=flat&logo=go)
+![Go](https://img.shields.io/badge/Go-1.23+-00ADD8?style=flat&logo=go)
 ![GitHub Actions](https://img.shields.io/badge/GitHub_Actions-Automated-green.svg)
 ![License](https://img.shields.io/badge/License-MIT-purple.svg)
 
@@ -72,7 +72,7 @@
 
 ### 前置要求
 
-- 安装 [Go 1.22+](https://go.dev/)
+- 安装 [Go 1.23+](https://go.dev/)
 - （仅桌面管理端需要）安装 [Wails v2](https://wails.io/) 与 WebView2 运行时
 
 ### 编译与运行 CLI 核心引擎
