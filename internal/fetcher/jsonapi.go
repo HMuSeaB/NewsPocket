@@ -16,7 +16,7 @@ import (
 )
 
 // fetchJSONAPI 抓取 JSON API 源
-func fetchJSONAPI(ctx context.Context, source config.Source, client *http.Client) (*FetchResult, error) {
+func fetchJSONAPI(ctx context.Context, source config.Source, client *http.Client, attemptTimeout time.Duration) (*FetchResult, error) {
 	logger := slog.With("source", source.Name)
 	logger.Info("开始抓取 JSON API", "url", source.URL)
 
@@ -31,7 +31,7 @@ func fetchJSONAPI(ctx context.Context, source config.Source, client *http.Client
 		method = http.MethodGet
 	}
 
-	resp, err := doRequestWithRetry(ctx, client, source, method)
+	resp, err := doRequestWithRetry(ctx, client, source, method, attemptTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("请求失败: %w", err)
 	}
@@ -41,9 +41,13 @@ func fetchJSONAPI(ctx context.Context, source config.Source, client *http.Client
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, resp.Status)
 	}
 
-	// 解析 JSON
+	// 限量读取响应体后解析 JSON，防止超大响应打爆内存
+	body, err := readLimitedBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("读取 JSON 响应失败: %w", err)
+	}
 	var data any
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+	if err := json.Unmarshal(body, &data); err != nil {
 		return nil, fmt.Errorf("JSON 解析失败: %w", err)
 	}
 
@@ -151,7 +155,7 @@ func buildLink(item map[string]any, linkField, linkTemplate string) string {
 	if linkTemplate != "" {
 		link := linkTemplate
 		queryIdx := strings.Index(linkTemplate, "?")
-		
+
 		// 提取所有形如 {xxx} 的占位符，包括点号嵌套路径
 		var placeholders []string
 		start := -1
@@ -170,7 +174,7 @@ func buildLink(item map[string]any, linkField, linkTemplate string) string {
 			if value != nil {
 				valStr := fmt.Sprintf("%v", value)
 				placeholderIdx := strings.Index(linkTemplate, placeholder)
-				
+
 				var escapedVal string
 				// 智能自动编码：当占位符在 Query 部分（问号之后），采用 QueryEscape；否则采用 PathEscape
 				if queryIdx != -1 && placeholderIdx > queryIdx {
@@ -178,7 +182,7 @@ func buildLink(item map[string]any, linkField, linkTemplate string) string {
 				} else {
 					escapedVal = url.PathEscape(valStr)
 				}
-				
+
 				link = strings.ReplaceAll(link, placeholder, escapedVal)
 			}
 		}
@@ -204,7 +208,7 @@ func getString(m map[string]any, key string) string {
 			return ""
 		}
 	}
-	
+
 	if v == nil {
 		return ""
 	}
