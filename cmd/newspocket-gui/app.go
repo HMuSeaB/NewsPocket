@@ -245,18 +245,40 @@ func (a *App) ImportOPML(xmlContent string) (int, error) {
 		return 0, fmt.Errorf("OPML 文件中未找到有效的 RSS 订阅链接")
 	}
 
-	// 读取当前配置并去重合并
+	// 读取当前配置并去重合并。
+	// 用 map[string]json.RawMessage 原样保留现有配置的未知字段
+	// （如 script 源的 script_config、未设置 enabled 的源），
+	// 避免经 config.Config 结构体往返时丢字段或把 enabled 写成 null。
+	// 现有配置损坏时直接返回错误，绝不覆盖原文件。
 	cfgStr, err := a.GetConfig()
 	if err != nil {
 		return 0, err
 	}
 
-	var currentCfg config.Config
-	_ = json.Unmarshal([]byte(cfgStr), &currentCfg)
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(cfgStr), &root); err != nil {
+		return 0, fmt.Errorf("现有配置文件损坏，已取消导入以免覆盖原文件: %w", err)
+	}
+	if root == nil {
+		root = make(map[string]json.RawMessage)
+	}
+
+	var rawSources []json.RawMessage
+	if raw, ok := root["sources"]; ok {
+		if err := json.Unmarshal(raw, &rawSources); err != nil {
+			return 0, fmt.Errorf("现有配置文件 sources 损坏，已取消导入以免覆盖原文件: %w", err)
+		}
+	}
 
 	existingURLs := make(map[string]bool)
-	for _, src := range currentCfg.Sources {
-		existingURLs[strings.TrimSpace(src.URL)] = true
+	for _, raw := range rawSources {
+		var existing struct {
+			URL string `json:"url"`
+		}
+		if err := json.Unmarshal(raw, &existing); err != nil {
+			return 0, fmt.Errorf("现有配置文件含损坏的源条目，已取消导入以免覆盖原文件: %w", err)
+		}
+		existingURLs[strings.TrimSpace(existing.URL)] = true
 	}
 
 	addedCount := 0
@@ -264,13 +286,22 @@ func (a *App) ImportOPML(xmlContent string) (int, error) {
 		cleanURL := strings.TrimSpace(newSrc.URL)
 		if cleanURL != "" && !existingURLs[cleanURL] {
 			existingURLs[cleanURL] = true
-			currentCfg.Sources = append(currentCfg.Sources, newSrc)
+			rawNew, err := json.Marshal(newSrc)
+			if err != nil {
+				return 0, fmt.Errorf("序列化新源失败: %w", err)
+			}
+			rawSources = append(rawSources, rawNew)
 			addedCount++
 		}
 	}
 
 	if addedCount > 0 {
-		newJSON, err := json.MarshalIndent(currentCfg, "", "  ")
+		rawMerged, err := json.Marshal(rawSources)
+		if err != nil {
+			return 0, fmt.Errorf("序列化合并配置失败: %w", err)
+		}
+		root["sources"] = rawMerged
+		newJSON, err := json.MarshalIndent(root, "", "  ")
 		if err != nil {
 			return 0, fmt.Errorf("序列化合并配置失败: %w", err)
 		}
@@ -437,7 +468,11 @@ func (a *App) TestSource(sourceJson string) (string, error) {
 				rawTimeVal = curr
 			}
 
-			previewBuilder.WriteString(fmt.Sprintf("* **时间字段 (TimeField 配置)**: `%s`\n", src.JSONConfig.TimeField))
+			timeField := ""
+			if src.JSONConfig != nil {
+				timeField = src.JSONConfig.TimeField
+			}
+			previewBuilder.WriteString(fmt.Sprintf("* **时间字段 (TimeField 配置)**: `%s`\n", timeField))
 			previewBuilder.WriteString(fmt.Sprintf("* **提取到的原始时间值**: `%v`\n", rawTimeVal))
 			previewBuilder.WriteString(fmt.Sprintf("* **解析后的实际时间 (Go)**: `%s` (若为 0001-01-01 表示解析失败)\n", firstEntry.Published.Format("2006-01-02 15:04:05 MST")))
 		} else {

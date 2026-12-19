@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/HMuSeaB/NewsPocket/internal/parser"
@@ -19,12 +22,15 @@ type JevReranker struct {
 	consoleURL string  // Jev Decision Console 本地推送地址（如 http://localhost:3000）
 }
 
-// NewJevReranker 创建重排序器
+// NewJevReranker 创建重排序器。
+// Jev Decision Console 上报默认关闭：仅当显式设置环境变量
+// JEV_CONSOLE_URL（如 http://localhost:3000）时才启用，
+// 避免无条件向本机 3000 端口 POST 精选结果。
 func NewJevReranker(client *JevClient) *JevReranker {
 	return &JevReranker{
 		client:     client,
 		minScore:   2.5,
-		consoleURL: "http://localhost:3000",
+		consoleURL: strings.TrimRight(strings.TrimSpace(os.Getenv("JEV_CONSOLE_URL")), "/"),
 	}
 }
 
@@ -169,5 +175,10 @@ func (r *JevReranker) reportToDecisionConsole(
 	}
 
 	client := &http.Client{Timeout: 2 * time.Second}
-	_, _ = client.Post(r.consoleURL+"/api/decisions", "application/json", bytes.NewReader(jsonBytes))
+	resp, err := client.Post(r.consoleURL+"/api/decisions", "application/json", bytes.NewReader(jsonBytes))
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 }

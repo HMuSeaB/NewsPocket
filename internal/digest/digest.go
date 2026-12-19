@@ -32,9 +32,12 @@ var (
 
 // Options 单次晨报生成的可调参数
 type Options struct {
-	FetchTimeout time.Duration  // 单个源的抓取超时时间
-	TitleSuffix  string         // 邮件标题后缀，如 " (测试)"、" (实时预览)"
-	HistoryStore *history.Store // 可选跨日历史去重库
+	FetchTimeout time.Duration // 单个源的抓取超时时间
+	TitleSuffix  string        // 邮件标题后缀，如 " (测试)"、" (实时预览)"
+	// HistoryStore 可选跨日历史去重库。Build 仅用它做只读去重过滤，
+	// 不记录、不落盘；外发成功后由调用方用 Result.HistoryItems 记录，
+	// 避免测试模式/外发失败时条目被误记为已推送而静默丢报。
+	HistoryStore *history.Store
 }
 
 // FailedSource 抓取失败的源及其原因，用于向用户反馈
@@ -55,15 +58,16 @@ type SourceReport struct {
 
 // Result 一次晨报生成的产物
 type Result struct {
-	HTML          string         // 渲染完成的完整邮件 HTML
-	Markdown      string         // 渲染完成的完整 Markdown 晨报
-	Title         string         // 邮件标题
-	TotalCount    int            // 有效新闻总条数
-	SourceCount   int            // 贡献内容的来源数
-	CategoryCount int            // 分类板块数
-	AIDigest      string         // AI 生成的原始 Markdown 速览（未启用或失败时为空）
-	FailedSources []FailedSource // 本次抓取失败的源清单
-	SourceReports []SourceReport // 每个源的健康度和抓取执行报告
+	HTML          string            // 渲染完成的完整邮件 HTML
+	Markdown      string            // 渲染完成的完整 Markdown 晨报
+	Title         string            // 邮件标题
+	TotalCount    int               // 有效新闻总条数
+	SourceCount   int               // 贡献内容的来源数
+	CategoryCount int               // 分类板块数
+	AIDigest      string            // AI 生成的原始 Markdown 速览（未启用或失败时为空）
+	HistoryItems  []parser.NewsItem // 本次收录条目，待外发成功后由调用方记录到 history
+	FailedSources []FailedSource    // 本次抓取失败的源清单
+	SourceReports []SourceReport    // 每个源的健康度和抓取执行报告
 }
 
 // Build 执行完整的晨报生成流程。
@@ -188,13 +192,8 @@ func Build(cfg *config.Config, aiClient *ai.Client, opts Options) (*Result, erro
 	// 生成 Markdown 格式
 	markdownContent := rnd.RenderMarkdown(tmplData, aiDigest)
 
-	// 6. 若启用了 HistoryStore，将最终推送的条目记录持久化
-	if opts.HistoryStore != nil && len(allItems) > 0 {
-		opts.HistoryStore.RecordItems(allItems)
-		if err := opts.HistoryStore.Save(); err != nil {
-			slog.Warn("保存历史去重记录失败", "error", err)
-		}
-	}
+	// 注意：此处不记录 history。条目经 Result.HistoryItems 交回调用方，
+	// 至少一个外发渠道成功后再落盘（见 cmd/newspocket）。
 
 	return &Result{
 		HTML:          htmlContent,
@@ -204,6 +203,7 @@ func Build(cfg *config.Config, aiClient *ai.Client, opts Options) (*Result, erro
 		SourceCount:   len(sourceSet),
 		CategoryCount: len(sections),
 		AIDigest:      aiDigest,
+		HistoryItems:  allItems,
 		FailedSources: failedSources,
 		SourceReports: sourceReports,
 	}, nil

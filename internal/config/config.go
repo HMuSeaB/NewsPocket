@@ -33,6 +33,10 @@ type Source struct {
 
 	// JSON API 专用
 	JSONConfig *JSONConfig `json:"json_config,omitempty"`
+
+	// ScriptConfig script 类型源的预留配置（fetcher 尚不支持）。
+	// 以 RawMessage 原样保留，避免结构体往返时被丢弃。
+	ScriptConfig json.RawMessage `json:"script_config,omitempty"`
 }
 
 // IsEnabled 返回源是否启用。未设置 enabled 字段时默认为 true。
@@ -102,6 +106,11 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("解析配置文件失败: %w", err)
 	}
 
+	// 未知字段检测：近似拼写（如 ai_exmpt）报错，其余告警保留兼容
+	if err := checkUnknownFields(data); err != nil {
+		return nil, fmt.Errorf("配置文件校验失败: %w", err)
+	}
+
 	// 填充默认值
 	if cfg.Settings.MaxItemsPerSource == 0 {
 		cfg.Settings.MaxItemsPerSource = 5
@@ -111,6 +120,10 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	if cfg.Settings.SummaryMaxLength == 0 {
 		cfg.Settings.SummaryMaxLength = 200
+	}
+
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("配置文件校验失败: %w", err)
 	}
 
 	return &cfg, nil

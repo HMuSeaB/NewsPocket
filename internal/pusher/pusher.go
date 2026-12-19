@@ -6,11 +6,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -30,8 +33,8 @@ const (
 type Config struct {
 	Type     ChannelType `json:"type"`
 	URL      string      `json:"url"`
-	Token    string      `json:"token,omitempty"`    // 针对 Telegram
-	ChatID   string      `json:"chat_id,omitempty"`  // 针对 Telegram
+	Token    string      `json:"token,omitempty"`   // 针对 Telegram
+	ChatID   string      `json:"chat_id,omitempty"` // 针对 Telegram
 	Disabled bool        `json:"disabled,omitempty"`
 }
 
@@ -149,7 +152,7 @@ func (p *Pusher) sendWeCom(ctx context.Context, webhookURL string, payload Paylo
 			"content": content,
 		},
 	}
-	return p.postJSON(ctx, webhookURL, body)
+	return p.postJSON(ctx, ChannelWeCom, webhookURL, body)
 }
 
 // sendFeishu 推送至飞书机器人
@@ -178,7 +181,7 @@ func (p *Pusher) sendFeishu(ctx context.Context, webhookURL string, payload Payl
 			},
 		},
 	}
-	return p.postJSON(ctx, webhookURL, body)
+	return p.postJSON(ctx, ChannelFeishu, webhookURL, body)
 }
 
 // sendDingTalk 推送至钉钉机器人
@@ -190,7 +193,7 @@ func (p *Pusher) sendDingTalk(ctx context.Context, webhookURL string, payload Pa
 			"text":  payload.Markdown,
 		},
 	}
-	return p.postJSON(ctx, webhookURL, body)
+	return p.postJSON(ctx, ChannelDingTalk, webhookURL, body)
 }
 
 // sendTelegram 推送至 Telegram Bot
@@ -207,16 +210,146 @@ func (p *Pusher) sendTelegram(ctx context.Context, token, chatID string, payload
 		"chat_id": chatID,
 		"text":    text,
 	}
-	return p.postJSON(ctx, apiURL, body)
+	return p.postJSON(ctx, ChannelTelegram, apiURL, body)
 }
 
 // sendGenericWebhook 通用 Webhook 推送
 func (p *Pusher) sendGenericWebhook(ctx context.Context, webhookURL string, payload Payload) error {
-	return p.postJSON(ctx, webhookURL, payload)
+	return p.postJSON(ctx, ChannelWebhook, webhookURL, payload)
 }
 
-// postJSON 执行标准 HTTP POST 发送 JSON
-func (p *Pusher) postJSON(ctx context.Context, rawURL string, payload interface{}) error {
+// sensitiveQueryKeys URL 查询参数中视为密钥的键名（小写比较）。
+// 企业微信 key、飞书/钉钉 access_token、钉钉加签 sign 等均在此列。
+var sensitiveQueryKeys = map[string]bool{
+	"key": true, "access_token": true, "token": true, "sign": true,
+	"secret": true, "api_key": true, "apikey": true, "auth": true,
+	"password": true,
+}
+
+// botTokenPattern 匹配 Telegram URL 路径中的 /bot<token>/ 段。
+var botTokenPattern = regexp.MustCompile(`/bot[^/\s"']+/`)
+
+// sensitiveParamPattern 匹配错误文本中残留的密钥查询参数。
+var sensitiveParamPattern = regexp.MustCompile(`(?i)([?&](?:key|access_token|token|sign|secret|api_key|apikey|auth|password)=)[^&\s"']+`)
+
+// redactSecrets 从文本中抹除 rawURL 里携带的密钥：
+// Telegram bot token（路径段）与敏感查询参数值，并兜底正则脱敏同类残留。
+// 推送错误会被 PushAll 打进日志，绝不能把完整 webhook URL / token 带出去。
+func redactSecrets(text, rawURL string) string {
+	if u, err := url.Parse(rawURL); err == nil {
+		for k, vs := range u.Query() {
+			if !sensitiveQueryKeys[strings.ToLower(k)] {
+				continue
+			}
+			for _, v := range vs {
+				if v != "" {
+					text = strings.ReplaceAll(text, v, "***")
+				}
+			}
+		}
+		if m := botTokenPattern.FindString(u.Path); m != "" {
+			token := strings.TrimSuffix(strings.TrimPrefix(m, "/bot"), "/")
+			if token != "" {
+				text = strings.ReplaceAll(text, token, "***")
+			}
+		}
+	}
+	text = botTokenPattern.ReplaceAllString(text, "/bot***/")
+	text = sensitiveParamPattern.ReplaceAllString(text, "${1}***")
+	return text
+}
+
+// sanitizeErr 把底层错误转成可安全记录的错误：
+// *url.Error 内嵌完整请求 URL（含密钥），只保留其内层原因并整体脱敏。
+func sanitizeErr(err error, rawURL string) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		err = urlErr.Err
+	}
+	return errors.New(redactSecrets(err.Error(), rawURL))
+}
+
+// channelResponse 各渠道 2xx 响应体中的业务状态字段（指针区分缺失与零值）。
+// 企业微信/钉钉: {"errcode":0,"errmsg":"ok"}
+// 飞书: {"code":0,"msg":"success"}（旧版 {"StatusCode":0,...}，部分网关回 errcode）
+// Telegram: {"ok":true,...}，失败 {"ok":false,"description":"..."}
+type channelResponse struct {
+	ErrCode     *int   `json:"errcode"`
+	ErrMsg      string `json:"errmsg"`
+	Code        *int   `json:"code"`
+	Msg         string `json:"msg"`
+	StatusCode  *int   `json:"StatusCode"`
+	StatusMsg   string `json:"StatusMessage"`
+	OK          *bool  `json:"ok"`
+	Description string `json:"description"`
+}
+
+// checkChannelResponse 按渠道语义判定 2xx 响应体是否业务成功。
+// 通用 Webhook 无统一语义，2xx 即成功，不解析响应体。
+// 已知渠道空响应体（如 204）视为成功；非空但无法解析视为失败，
+// 避免把网关错误页误报为推送成功。
+func checkChannelResponse(channel ChannelType, body []byte) error {
+	if channel == ChannelWebhook || len(bytes.TrimSpace(body)) == 0 {
+		return nil
+	}
+	var resp channelResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return fmt.Errorf("渠道 %s 返回无法解析的响应体: %s", channel, truncate(string(body), 256))
+	}
+	// 已知渠道必须带明确的成功状态标志：合法 JSON 但缺失状态字段
+	// （如网关返回 {}）不能误判为送达，否则条目会被写入 history 去重、
+	// 造成静默漏报。空响应体/204 已在上面按成功处理。
+	switch channel {
+	case ChannelTelegram:
+		if resp.OK == nil {
+			return fmt.Errorf("Telegram 响应缺少 ok 状态字段，无法确认送达: %s", truncate(string(body), 256))
+		}
+		if !*resp.OK {
+			return fmt.Errorf("Telegram 推送失败: %s", firstNonEmpty(resp.Description, truncate(string(body), 256)))
+		}
+	case ChannelFeishu:
+		if resp.Code == nil && resp.StatusCode == nil && resp.ErrCode == nil {
+			return fmt.Errorf("飞书响应缺少状态字段，无法确认送达: %s", truncate(string(body), 256))
+		}
+		if resp.Code != nil && *resp.Code != 0 {
+			return fmt.Errorf("飞书推送失败 (code=%d): %s", *resp.Code, resp.Msg)
+		}
+		if resp.StatusCode != nil && *resp.StatusCode != 0 {
+			return fmt.Errorf("飞书推送失败 (StatusCode=%d): %s", *resp.StatusCode, resp.StatusMsg)
+		}
+		if resp.ErrCode != nil && *resp.ErrCode != 0 {
+			return fmt.Errorf("飞书推送失败 (errcode=%d): %s", *resp.ErrCode, resp.ErrMsg)
+		}
+	default: // 企业微信 / 钉钉
+		if resp.ErrCode == nil {
+			return fmt.Errorf("渠道 %s 响应缺少 errcode 状态字段，无法确认送达: %s", channel, truncate(string(body), 256))
+		}
+		if *resp.ErrCode != 0 {
+			return fmt.Errorf("渠道 %s 推送失败 (errcode=%d): %s", channel, *resp.ErrCode, resp.ErrMsg)
+		}
+	}
+	return nil
+}
+
+func truncate(s string, max int) string {
+	if len(s) > max {
+		return s[:max] + "..."
+	}
+	return s
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// postJSON 执行标准 HTTP POST 发送 JSON，并按渠道语义判定业务结果。
+// 返回的错误一律脱敏，不含 webhook URL 中的密钥或 Telegram bot token。
+func (p *Pusher) postJSON(ctx context.Context, channel ChannelType, rawURL string, payload interface{}) error {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("序列化请求体失败: %w", err)
@@ -224,20 +357,24 @@ func (p *Pusher) postJSON(ctx context.Context, rawURL string, payload interface{
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(data))
 	if err != nil {
-		return fmt.Errorf("创建 HTTP 请求失败: %w", err)
+		return fmt.Errorf("创建 HTTP 请求失败: %w", sanitizeErr(err, rawURL))
 	}
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("网络请求失败: %w", err)
+		return fmt.Errorf("网络请求失败: %w", sanitizeErr(err, rawURL))
 	}
 	defer resp.Body.Close()
 
+	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("接口返回异常状态码 %d: %s", resp.StatusCode, string(respBytes))
+		return fmt.Errorf("接口返回异常状态码 %d: %s",
+			resp.StatusCode, redactSecrets(truncate(string(respBytes), 512), rawURL))
 	}
 
+	if err := checkChannelResponse(channel, respBytes); err != nil {
+		return errors.New(redactSecrets(err.Error(), rawURL))
+	}
 	return nil
 }
