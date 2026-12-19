@@ -103,3 +103,44 @@ func TestPushRetriesServerErrorsButNotClientErrors(t *testing.T) {
 		t.Fatalf("4xx must not retry, got %d requests", badRequests.Load())
 	}
 }
+
+// 网络错误不重试（无幂等键，避免重复投递）：服务端直接断开连接时只请求一次。
+func TestPushDoesNotRetryNetworkErrors(t *testing.T) {
+	withNoPushRetryDelay(t)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err == nil {
+			conn.Close()
+		}
+	}))
+	defer server.Close()
+
+	p := New([]Config{{Type: ChannelWebhook, URL: server.URL}})
+	if err := p.PushAll(context.Background(), Payload{Title: "t"})[ChannelWebhook]; err == nil {
+		t.Fatal("连接断开应返回 error")
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("网络错误不应重试，实际 %d 次请求", requests.Load())
+	}
+}
+
+// Retry-After 支持 HTTP-date 格式。
+func TestParsePushRetryAfterHTTPDate(t *testing.T) {
+	future := time.Now().Add(5 * time.Second).UTC().Format(http.TimeFormat)
+	if d := parsePushRetryAfter(future); d <= 3*time.Second || d > 5*time.Second {
+		t.Fatalf("HTTP-date 解析错误: %v", d)
+	}
+	past := time.Now().Add(-time.Minute).UTC().Format(http.TimeFormat)
+	if d := parsePushRetryAfter(past); d != 0 {
+		t.Fatalf("已过期 HTTP-date 应返回 0，实际 %v", d)
+	}
+	if d := parsePushRetryAfter("120"); d != 10*time.Second {
+		t.Fatalf("秒数应封顶 10s，实际 %v", d)
+	}
+}
