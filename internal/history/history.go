@@ -47,6 +47,11 @@ func OpenStore(path string, retentionDays int) (*Store, error) {
 			slog.Warn("历史去重文件解析损坏，将重新初始化", "path", path, "error", jsonErr)
 			s.Records = make(map[string]int64)
 		}
+		// 文件里 records 为 null（或缺失）时 Unmarshal 会把 map 置 nil，
+		// 必须重新 make，否则 RecordItems 写 map 直接 panic
+		if s.Records == nil {
+			s.Records = make(map[string]int64)
+		}
 	} else if !os.IsNotExist(err) {
 		return nil, fmt.Errorf("读取历史去重文件失败: %w", err)
 	}
@@ -57,14 +62,35 @@ func OpenStore(path string, retentionDays int) (*Store, error) {
 	return s, nil
 }
 
-// computeHash 计算条目的稳定哈希
+func hashKey(target string) string {
+	h := sha256.Sum256([]byte(target))
+	return hex.EncodeToString(h[:16]) // 取前 32 位 hex
+}
+
+// computeHash 旧版键：清洗后链接（无链接时标题）的哈希。
+// 保留用于兼容升级前已落盘的记录，IsSeen 仍会查旧键，
+// 旧记录在保留期自然过期后即完成迁移；新记录只写新键。
 func computeHash(link, title string) string {
 	target := link
 	if target == "" {
 		target = title
 	}
-	h := sha256.Sum256([]byte(target))
-	return hex.EncodeToString(h[:16]) // 取前 32 位 hex
+	return hashKey(target)
+}
+
+// itemKeys 条目的新版双键：规范化链接键 + 归一化标题第二键（任一可为空）。
+func itemKeys(item parser.NewsItem) []string {
+	var keys []string
+	if k := parser.CanonicalURLKey(item.Link); k != "" {
+		keys = append(keys, hashKey("url:"+k))
+	}
+	if k := parser.NormalizedTitleKey(item.Title); k != "" {
+		keys = append(keys, hashKey("title:"+k))
+	}
+	if len(keys) == 0 {
+		keys = append(keys, computeHash(item.Link, item.Title))
+	}
+	return keys
 }
 
 // IsSeen 判断该条目在保留期内是否已被推送过
@@ -72,17 +98,15 @@ func (s *Store) IsSeen(item parser.NewsItem) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	hash := computeHash(item.Link, item.Title)
-	ts, exists := s.Records[hash]
-	if !exists {
-		return false
+	// 新版双键 + 旧版键（兼容升级前落盘记录）任一在保留期内命中即已见
+	keys := append(itemKeys(item), computeHash(item.Link, item.Title))
+	for _, hash := range keys {
+		ts, exists := s.Records[hash]
+		if exists && time.Since(time.Unix(ts, 0)) <= s.retention {
+			return true
+		}
 	}
-
-	// 检查是否在保留期内
-	if time.Since(time.Unix(ts, 0)) > s.retention {
-		return false
-	}
-	return true
+	return false
 }
 
 // FilterUnseen 从条目列表中过滤掉已推送过的内容
@@ -102,10 +126,14 @@ func (s *Store) RecordItems(items []parser.NewsItem) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.Records == nil { // 防御：零值 Store 直接使用时也不 panic
+		s.Records = make(map[string]int64)
+	}
 	now := time.Now().Unix()
 	for _, item := range items {
-		hash := computeHash(item.Link, item.Title)
-		s.Records[hash] = now
+		for _, hash := range itemKeys(item) {
+			s.Records[hash] = now
+		}
 	}
 	s.LastUpdated = time.Now()
 }

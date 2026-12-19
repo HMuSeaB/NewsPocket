@@ -41,7 +41,7 @@ func TestDoRequestWithRetryRetriesServerErrors(t *testing.T) {
 	resp, err := doRequestWithRetry(context.Background(), server.Client(), config.Source{
 		Name: "retry-5xx",
 		URL:  server.URL,
-	}, http.MethodGet)
+	}, http.MethodGet, 5*time.Second)
 	if err != nil {
 		t.Fatalf("doRequestWithRetry returned error: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestDoRequestWithRetryDoesNotRetryClientErrors(t *testing.T) {
 	resp, err := doRequestWithRetry(context.Background(), server.Client(), config.Source{
 		Name: "no-retry-4xx",
 		URL:  server.URL,
-	}, http.MethodGet)
+	}, http.MethodGet, 5*time.Second)
 	if err != nil {
 		t.Fatalf("doRequestWithRetry returned error: %v", err)
 	}
@@ -100,7 +100,7 @@ func TestDoRequestWithRetryRetriesRateLimit(t *testing.T) {
 	resp, err := doRequestWithRetry(context.Background(), server.Client(), config.Source{
 		Name: "retry-429",
 		URL:  server.URL,
-	}, http.MethodGet)
+	}, http.MethodGet, 5*time.Second)
 	if err != nil {
 		t.Fatalf("doRequestWithRetry returned error: %v", err)
 	}
@@ -147,7 +147,7 @@ func TestDoRequestWithRetryReplaysPostBody(t *testing.T) {
 		Name: "post-replay",
 		URL:  server.URL,
 		Body: body,
-	}, http.MethodPost)
+	}, http.MethodPost, 5*time.Second)
 	if err != nil {
 		t.Fatalf("doRequestWithRetry returned error: %v", err)
 	}

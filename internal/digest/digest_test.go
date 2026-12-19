@@ -1,6 +1,7 @@
 package digest
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -60,7 +61,7 @@ func TestDigestBuild(t *testing.T) {
 		t.Fatalf("OpenStore 失败: %v", err)
 	}
 
-	res, err := Build(cfg, nil, Options{
+	res, err := Build(context.Background(), cfg, nil, Options{
 		FetchTimeout: 5 * time.Second,
 		TitleSuffix:  " (测试)",
 		HistoryStore: histStore,

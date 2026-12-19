@@ -11,8 +11,10 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // ChannelType 推送渠道类型
@@ -30,8 +32,8 @@ const (
 type Config struct {
 	Type     ChannelType `json:"type"`
 	URL      string      `json:"url"`
-	Token    string      `json:"token,omitempty"`    // 针对 Telegram
-	ChatID   string      `json:"chat_id,omitempty"`  // 针对 Telegram
+	Token    string      `json:"token,omitempty"`   // 针对 Telegram
+	ChatID   string      `json:"chat_id,omitempty"` // 针对 Telegram
 	Disabled bool        `json:"disabled,omitempty"`
 }
 
@@ -135,12 +137,33 @@ func (p *Pusher) PushAll(ctx context.Context, payload Payload) map[ChannelType]e
 	return results
 }
 
+// truncateUTF8Bytes 按字节上限截断且不切坏 UTF-8 多字节字符。
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := s[:maxBytes]
+	for len(cut) > 0 && !utf8.ValidString(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return cut
+}
+
+// truncateRunes 按字符数上限截断。
+func truncateRunes(s string, maxRunes int) string {
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes])
+}
+
 // sendWeCom 推送至企业微信机器人
 func (p *Pusher) sendWeCom(ctx context.Context, webhookURL string, payload Payload) error {
 	// 企业微信 Markdown 限制单条 4096 字节
 	content := payload.Markdown
 	if len(content) > 3800 {
-		content = content[:3800] + "\n\n...(内容过长已截断，完整请查看邮件)"
+		content = truncateUTF8Bytes(content, 3800) + "\n\n...(内容过长已截断，完整请查看邮件)"
 	}
 
 	body := map[string]interface{}{
@@ -198,9 +221,9 @@ func (p *Pusher) sendTelegram(ctx context.Context, token, chatID string, payload
 	apiURL := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", token)
 
 	text := payload.Markdown
-	// Telegram 限制 4096 字符
-	if len(text) > 4000 {
-		text = text[:4000] + "\n\n...(truncated)"
+	// Telegram 限制 4096 字符（按字符计，非字节）
+	if utf8.RuneCountInString(text) > 4000 {
+		text = truncateRunes(text, 4000) + "\n\n...(truncated)"
 	}
 
 	body := map[string]interface{}{
@@ -215,29 +238,87 @@ func (p *Pusher) sendGenericWebhook(ctx context.Context, webhookURL string, payl
 	return p.postJSON(ctx, webhookURL, payload)
 }
 
-// postJSON 执行标准 HTTP POST 发送 JSON
+// pushRetryDelay 推送重试退避（测试可置零）。
+var pushRetryDelay = func(attempt int) time.Duration {
+	return time.Duration(500<<attempt) * time.Millisecond
+}
+
+// postJSON 执行标准 HTTP POST 发送 JSON。
+// 对网络错误、429、5xx 做至多 3 次尝试（指数退避，429 尊重 Retry-After，封顶 10s）；
+// 其余 4xx 不重试。注意：网络超时重试存在服务端已收到但响应丢失时重复投递的可能，
+// 晨报场景可接受；如渠道提供幂等键应优先使用。
 func (p *Pusher) postJSON(ctx context.Context, rawURL string, payload interface{}) error {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("序列化请求体失败: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(data))
-	if err != nil {
-		return fmt.Errorf("创建 HTTP 请求失败: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	const maxAttempts = 3
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("网络请求失败: %w", err)
-	}
-	defer resp.Body.Close()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(data))
+		if err != nil {
+			return fmt.Errorf("创建 HTTP 请求失败: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json; charset=utf-8")
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		resp, err := p.client.Do(req)
+		if err != nil {
+			lastErr = fmt.Errorf("网络请求失败: %w", err)
+			if attempt == maxAttempts-1 || ctx.Err() != nil {
+				break
+			}
+			if !waitPushRetry(ctx, pushRetryDelay(attempt)) {
+				return ctx.Err()
+			}
+			continue
+		}
+
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
+			resp.Body.Close()
+			return nil
+		}
+
 		respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("接口返回异常状态码 %d: %s", resp.StatusCode, string(respBytes))
+		retryAfter := resp.Header.Get("Retry-After")
+		resp.Body.Close()
+		lastErr = fmt.Errorf("接口返回异常状态码 %d: %s", resp.StatusCode, string(respBytes))
+
+		retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
+		if !retryable || attempt == maxAttempts-1 {
+			return lastErr
+		}
+
+		delay := pushRetryDelay(attempt)
+		if sec, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err == nil && sec > 0 {
+			if ra := time.Duration(sec) * time.Second; ra > delay {
+				delay = ra
+			}
+			if delay > 10*time.Second {
+				delay = 10 * time.Second
+			}
+		}
+		if !waitPushRetry(ctx, delay) {
+			return ctx.Err()
+		}
 	}
 
-	return nil
+	return lastErr
+}
+
+func waitPushRetry(ctx context.Context, delay time.Duration) bool {
+	if delay <= 0 {
+		return ctx.Err() == nil
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(delay):
+		return true
+	}
 }
