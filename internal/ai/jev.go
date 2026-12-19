@@ -1,11 +1,9 @@
 package ai
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -176,30 +174,22 @@ func (j *JevClient) BatchScoreAndCategorize(
 		return append(items, exemptItems...), fmt.Errorf("序列化 Jev 请求失败: %w", err)
 	}
 
-	endpoint := j.baseURL + "/systemone"
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payloadBytes))
-	if err != nil {
-		return append(items, exemptItems...), fmt.Errorf("创建 Jev HTTP 请求失败: %w", err)
+	if err := validateBaseURL(j.baseURL); err != nil {
+		slog.Warn("Jev BaseURL 校验失败，自动降级为原始顺序", "err", err)
+		return append(items, exemptItems...), nil
 	}
 
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+j.apiKey)
+	endpoint := j.baseURL + "/systemone"
 
-	resp, err := j.client.Do(httpReq)
+	// 429/5xx/网络错误自动重试，响应体限量 1MB，错误体截断后进日志
+	statusCode, respBytes, err := postJSONWithRetry(ctx, j.client, endpoint, payloadBytes, j.apiKey)
 	if err != nil {
 		slog.Warn("Jev 服务调用失败，自动降级为原始顺序", "err", err)
 		return append(items, exemptItems...), nil
 	}
-	defer resp.Body.Close()
 
-	respBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		slog.Warn("读取 Jev 响应失败，自动降级", "err", err)
-		return append(items, exemptItems...), nil
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		slog.Warn("Jev 接口返回异常状态码，自动降级", "status", resp.StatusCode, "body", string(respBytes))
+	if statusCode != http.StatusOK {
+		slog.Warn("Jev 接口返回异常状态码，自动降级", "status", statusCode, "body", truncateForError(respBytes))
 		return append(items, exemptItems...), nil
 	}
 
