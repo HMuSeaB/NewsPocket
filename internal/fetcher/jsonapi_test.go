@@ -41,7 +41,7 @@ func TestFetchJSONAPIPreservesExplicitPostMethodWithoutBody(t *testing.T) {
 			ItemsPath:  "items",
 			TitleField: "title",
 		},
-	}, &http.Client{Timeout: 5 * time.Second})
+	}, &http.Client{Timeout: 5 * time.Second}, 5*time.Second)
 	if err != nil {
 		t.Fatalf("fetchJSONAPI returned error: %v", err)
 	}
@@ -88,8 +88,8 @@ func TestParseTimeStringSupportsMilliseconds(t *testing.T) {
 
 func TestBuildLinkSmartURLEscape(t *testing.T) {
 	item := map[string]any{
-		"word": "苹果 发布会", // 包含空格
-		"path": "tech/news",  // 包含斜杠
+		"word": "苹果 发布会",    // 包含空格
+		"path": "tech/news", // 包含斜杠
 	}
 
 	// 1. 占位符在 Query 部分（问号之后），应当使用 QueryEscape，空格被转义为 %20 或 +
